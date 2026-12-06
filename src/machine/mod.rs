@@ -4355,6 +4355,16 @@ impl<C: CpuBackend> Machine<C> {
     /// It must run outside the dispatch of a call, like the signal queue: the callbacks execute
     /// in the guest.
     pub fn advance(&mut self, budget: u64) -> Result<Vec<Outcome>, CpuError> {
+        // Apply cheats **before** the guest runs this turn. `patch` entries (code) are written
+        // once, on the very first turn, so the blocks we rewrite are not translated before the
+        // patch lands; `lock` entries (freeze a stable data value) are re-asserted every turn.
+        for c in &self.cheats {
+            if c.kind == crate::cheat::Kind::Lock || !self.cheats_booted {
+                c.apply(&mut self.cpu);
+            }
+        }
+        self.cheats_booted = true;
+
         // The stretch the cap cut off continues before anything else: it is the game in the
         // middle of a frame, and a timer or callback delivered on top of it would arrive at the
         // wrong time.
@@ -4389,17 +4399,6 @@ impl<C: CpuBackend> Machine<C> {
 
         // Whatever interrupted a callback or a thread is also an outcome of the frame.
         outcomes.extend(self.stalled.take());
-
-        // Cheats: `patch` entries (code) are written exactly once, on the first turn — re-writing
-        // code bytes every turn would keep invalidating the JIT and tank performance, and they
-        // only need to be in place before the guest runs. `lock` entries (freeze a stable data
-        // value) are re-asserted every turn.
-        for c in &self.cheats {
-            if c.kind == crate::cheat::Kind::Lock || !self.cheats_booted {
-                c.apply(&mut self.cpu);
-            }
-        }
-        self.cheats_booted = true;
 
         Ok(outcomes)
     }
