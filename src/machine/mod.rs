@@ -2469,8 +2469,8 @@ pub struct Machine<C: CpuBackend> {
     vfs: Vfs,
     /// Per-turn address locks/patches, loaded from the ROM directory's `cheats.json`.
     cheats: Vec<crate::cheat::Cheat>,
-    /// True once the boot (once:true) cheats have been written the first time.
-    cheats_ready: bool,
+    /// True once the boot `patch` cheats have been written the first time.
+    cheats_booted: bool,
     /// Open files, indexed by the guest's `IFile` pointer.
     open_files: HashMap<u32, OpenFile>,
     /// Last file error, returned by `IFILEMGR_GetLastError`.
@@ -3275,7 +3275,7 @@ impl<C: CpuBackend> Machine<C> {
                 vfs
             },
             cheats: crate::cheat::load(root_dir.as_path()),
-            cheats_ready: false,
+            cheats_booted: false,
             open_files: HashMap::new(),
             file_error: SUCCESS,
             decoders: HashMap::new(),
@@ -4390,22 +4390,16 @@ impl<C: CpuBackend> Machine<C> {
         // Whatever interrupted a callback or a thread is also an outcome of the frame.
         outcomes.extend(self.stalled.take());
 
-        // Boot cheats (once:true, e.g. code patches) are written exactly once; re-writing code
-        // bytes every turn would keep invalidating the JIT and tank performance. Per-turn value
-        // locks (once:false) are re-asserted on every turn.
-        if !self.cheats_ready {
-            self.cheats_ready = true;
-            for c in &self.cheats {
-                if c.once {
-                    c.apply(&mut self.cpu);
-                }
-            }
-        }
+        // Cheats: `patch` entries (code) are written exactly once, on the first turn — re-writing
+        // code bytes every turn would keep invalidating the JIT and tank performance, and they
+        // only need to be in place before the guest runs. `lock` entries (freeze a stable data
+        // value) are re-asserted every turn.
         for c in &self.cheats {
-            if !c.once {
+            if c.kind == crate::cheat::Kind::Lock || !self.cheats_booted {
                 c.apply(&mut self.cpu);
             }
         }
+        self.cheats_booted = true;
 
         Ok(outcomes)
     }

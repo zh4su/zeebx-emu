@@ -1,41 +1,50 @@
-//! Address-lock / patch cheats, applied by the core every turn.
+//! Address cheats for the Zeebx core.
 //!
-//! A cheat writes a fixed value to a guest address. Because the module is loaded at a fixed
-//! base (`loader` maps it at 0x10000), **code addresses are stable**, so a "lock" can also be a
-//! code patch that disables a store (e.g. invincibility = skip the HP store). Entries come from a
-//! `cheats.json` placed next to the game's `.mod`, so no UI change is needed and every frontend
-//! (Android included) gets the feature from the shared core.
+//! Two kinds, both driven by a `cheats.json` placed next to the game's `.mod`:
 //!
-//! `cheats.json` is a JSON array:
+//! * **`patch`** (default): write the value **once**, on the first `advance`, before the guest
+//!   runs. Used for code patches (redirecting an instruction, NOPing a store). Writing once means
+//!   the JIT is not invalidated every frame, and doing it before the block runs means the patched
+//!   bytes are what the guest executes. Code patches must live at stable addresses (the module is
+//!   loaded at `MODULE_BASE`, so code/data addresses are fixed).
+//! * **`lock`**: write the value **every turn**. Used to freeze a data field the game keeps
+//!   changing at a *stable* address.
+//!
 //! ```json
 //! [
-//!   { "addr": "0x1a420", "size": 4, "value": "0xeb011639" },
-//!   { "addr": 0x5fd0c,   "size": 4, "value": 0xe92d4008, "enable": true }
+//!   { "addr": "0x1a420", "value": "0xeb059ab6" },                    // patch (default)
+//!   { "addr": "0x3339c", "value": "0xe3a00000" },                    // NOP the tempo store
+//!   { "addr": "0x100123", "value": 99, "size": 1, "kind": "lock" }   // freeze a stable byte
 //! ]
 //! ```
-//! `addr`/`value` accept a JSON number or a decimal / `0x…` string; `size` is 1, 2 or 4 (default 4);
-//! `enable` defaults to true. Everything is re-applied on every `Machine::advance`, so it also
-//! survives a guest that rewrites the byte.
+//! `addr`/`value` accept a JSON number or a decimal/`0x…` string; `size` is 1, 2 or 4 (default 4);
+//! `kind` is `patch` or `lock` (default `patch`); `enable` defaults to true.
 
 use crate::cpu::CpuBackend;
 use serde::Deserialize;
 use std::path::Path;
 
-/// One address lock/patch.
+/// How a cheat is applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Write once on the first run (code patches).
+    Patch,
+    /// Re-assert every turn (freeze a stable data value).
+    Lock,
+}
+
+/// One address patch/lock.
 #[derive(Debug, Clone)]
 pub struct Cheat {
     pub addr: u32,
     /// 1, 2 or 4 bytes.
     pub size: u8,
     pub value: u32,
+    pub kind: Kind,
     pub enable: bool,
-    /// true (default): write once after boot (code patches). false: re-assert every turn (value locks).
-    pub once: bool,
 }
 
 impl Cheat {
-    /// Write this cheat's value into the guest. No-op when disabled. Errors (an unmapped address)
-    /// are ignored: a cheat for a state the game is not in simply does not take.
     pub fn apply<C: CpuBackend>(&self, cpu: &mut C) {
         if !self.enable {
             return;
@@ -54,7 +63,7 @@ impl Cheat {
     }
 }
 
-/// Lenient u32: accepts a number, or a string in decimal or `0x…`/hex.
+/// Lenient u32: number, or decimal/`0x…` string.
 fn de_num<'de, D>(d: D) -> Result<u32, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -69,13 +78,11 @@ where
         Num::N(n) => n,
         Num::S(s) => {
             let s = s.trim();
-            let (neg, body) = match s.strip_prefix('-') {
-                Some(rest) => (true, rest),
-                None => (false, s),
-            };
-            let (hex, digits) = match body.strip_prefix("0x").or_else(|| body.strip_prefix("0X")) {
-                Some(rest) => (true, rest),
-                None => (body.chars().any(|c| matches!(c, 'a'..='f' | 'A'..='F')), body),
+            let neg = s.starts_with('-');
+            let s = s.trim_start_matches('-');
+            let (hex, digits) = match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+                Some(r) => (true, r),
+                None => (s.chars().any(|c| matches!(c, 'a'..='f' | 'A'..='F')), s),
             };
             let parsed =
                 if hex { u64::from_str_radix(digits, 16) } else { digits.parse::<u64>() };
@@ -102,10 +109,18 @@ struct RawCheat {
     size: u8,
     #[serde(deserialize_with = "de_num")]
     value: u32,
+    #[serde(default)]
+    kind: KindField,
     #[serde(default = "default_true")]
     enable: bool,
-    #[serde(default = "default_true")]
-    once: bool,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+enum KindField {
+    #[default]
+    Patch,
+    Lock,
 }
 
 fn default_size() -> u8 {
@@ -115,8 +130,8 @@ fn default_true() -> bool {
     true
 }
 
-/// Load `cheats.json` from the game's own directory (the `.mod`'s folder). Returns an empty list
-/// when the file is absent or malformed; a malformed file is reported on stderr, not fatal.
+/// Load `cheats.json` from the game's directory (the `.mod`'s folder). Empty when absent or
+/// malformed; a parse error is reported on stderr, never fatal.
 pub fn load(root: &Path) -> Vec<Cheat> {
     let path = root.join("cheats.json");
     let text = match std::fs::read_to_string(&path) {
@@ -131,8 +146,11 @@ pub fn load(root: &Path) -> Vec<Cheat> {
                     addr: r.addr,
                     size: r.size,
                     value: r.value,
+                    kind: match r.kind {
+                        KindField::Patch => Kind::Patch,
+                        KindField::Lock => Kind::Lock,
+                    },
                     enable: r.enable,
-                    once: r.once,
                 })
                 .collect();
             if !list.is_empty() {
@@ -151,13 +169,14 @@ pub fn load(root: &Path) -> Vec<Cheat> {
 mod tests {
     use super::*;
     #[test]
-    fn parses_number_hex_and_string() {
-        let json = r#"[{"addr":107552,"size":4,"value":"0xeb011639"},{"addr":"0x5fd0c","value":3917557768}]"#;
+    fn parses_kinds_and_lenient() {
+        let json = r#"[{"addr":"0x1a420","value":"0xeb059ab6"},{"addr":0x3339c,"value":3917557760},{"addr":0x100123,"value":99,"size":1,"kind":"lock"}]"#;
         let v: Vec<RawCheat> = serde_json::from_str(json).unwrap();
         assert_eq!(v[0].addr, 0x1a420);
-        assert_eq!(v[0].value, 0xeb011639);
-        assert_eq!(v[1].addr, 0x5fd0c);
-        assert_eq!(v[1].size, 4); // default
-        assert!(v[1].enable); // default
+        assert_eq!(v[0].value, 0xeb059ab6);
+        assert!(matches!(v[0].kind, KindField::Patch)); // default
+        assert_eq!(v[1].size, 4);
+        assert!(matches!(v[2].kind, KindField::Lock));
+        assert_eq!(v[2].size, 1);
     }
 }
