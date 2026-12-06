@@ -138,6 +138,10 @@ pub fn load(root: &Path) -> Vec<Cheat> {
         Ok(t) => t,
         Err(_) => return Vec::new(),
     };
+    // Windows Notepad and PowerShell's `Set-Content -Encoding UTF8` prepend a UTF-8 BOM, and
+    // `serde_json::from_str` rejects it outright → the file parses as *empty* and every cheat
+    // silently no-ops on Android while working when hand-edited on Linux. Trim it unconditionally.
+    let text = text.trim_start_matches('\u{feff}');
     match serde_json::from_str::<Vec<RawCheat>>(&text) {
         Ok(raw) => {
             let list: Vec<Cheat> = raw
@@ -154,12 +158,24 @@ pub fn load(root: &Path) -> Vec<Cheat> {
                 })
                 .collect();
             if !list.is_empty() {
-                eprintln!("cheat: {} entr(s) from {}", list.len(), path.display());
+                crate::logging!(
+                    crate::logging::Level::Info,
+                    "cheat",
+                    "{} entr(s) from {}",
+                    list.len(),
+                    path.display()
+                );
             }
             list
         }
         Err(e) => {
-            eprintln!("cheat: failed to parse {}: {}", path.display(), e);
+            crate::logging!(
+                crate::logging::Level::Warn,
+                "cheat",
+                "failed to parse {}: {}",
+                path.display(),
+                e
+            );
             Vec::new()
         }
     }
@@ -178,5 +194,21 @@ mod tests {
         assert_eq!(v[1].size, 4);
         assert!(matches!(v[2].kind, KindField::Lock));
         assert_eq!(v[2].size, 1);
+    }
+
+    #[test]
+    fn load_tolerates_utf8_bom() {
+        // The exact regression: a BOM'd file must still yield cheats, not silently nothing.
+        let dir = std::env::temp_dir().join(format!("zeebx-cheat-bom-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("cheats.json"),
+            "\u{feff}[{\"addr\":\"0x1a420\",\"value\":\"0xeb059ab6\"}]",
+        )
+        .unwrap();
+        let cheats = load(&dir);
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(cheats.len(), 1, "BOM must not make the file parse as empty");
+        assert_eq!(cheats[0].addr, 0x1a420);
     }
 }
