@@ -3,6 +3,7 @@
 //! The engine is shared by the desktop, Libretro, headless, Android, iOS and the Vita app.
 
 pub mod audio;
+pub mod cheat;
 pub mod config;
 pub mod cpu;
 pub mod input;

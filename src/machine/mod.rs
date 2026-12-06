@@ -2467,6 +2467,8 @@ pub struct Machine<C: CpuBackend> {
     graphics: GraphicsState,
     /// The game's file system.
     vfs: Vfs,
+    /// Per-turn address locks/patches, loaded from the ROM directory's `cheats.json`.
+    cheats: Vec<crate::cheat::Cheat>,
     /// Open files, indexed by the guest's `IFile` pointer.
     open_files: HashMap<u32, OpenFile>,
     /// Last file error, returned by `IFILEMGR_GetLastError`.
@@ -3270,6 +3272,7 @@ impl<C: CpuBackend> Machine<C> {
                 vfs.set_save_root(save_root.unwrap_or_else(|| storage.mod_saves()));
                 vfs
             },
+            cheats: crate::cheat::load(root_dir.as_path()),
             open_files: HashMap::new(),
             file_error: SUCCESS,
             decoders: HashMap::new(),
@@ -4383,6 +4386,12 @@ impl<C: CpuBackend> Machine<C> {
 
         // Whatever interrupted a callback or a thread is also an outcome of the frame.
         outcomes.extend(self.stalled.take());
+
+        // Re-assert per-turn cheats (locks / code patches) from the ROM's `cheats.json`.
+        for c in &self.cheats {
+            c.apply(&mut self.cpu);
+        }
+
         Ok(outcomes)
     }
 
