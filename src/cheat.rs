@@ -29,6 +29,8 @@ pub struct Cheat {
     pub size: u8,
     pub value: u32,
     pub enable: bool,
+    /// true (default): write once after boot (code patches). false: re-assert every turn (value locks).
+    pub once: bool,
 }
 
 impl Cheat {
@@ -102,6 +104,8 @@ struct RawCheat {
     value: u32,
     #[serde(default = "default_true")]
     enable: bool,
+    #[serde(default = "default_true")]
+    once: bool,
 }
 
 fn default_size() -> u8 {
@@ -128,6 +132,7 @@ pub fn load(root: &Path) -> Vec<Cheat> {
                     size: r.size,
                     value: r.value,
                     enable: r.enable,
+                    once: r.once,
                 })
                 .collect();
             if !list.is_empty() {

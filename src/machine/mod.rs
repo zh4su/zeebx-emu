@@ -2469,6 +2469,8 @@ pub struct Machine<C: CpuBackend> {
     vfs: Vfs,
     /// Per-turn address locks/patches, loaded from the ROM directory's `cheats.json`.
     cheats: Vec<crate::cheat::Cheat>,
+    /// True once the boot (once:true) cheats have been written the first time.
+    cheats_ready: bool,
     /// Open files, indexed by the guest's `IFile` pointer.
     open_files: HashMap<u32, OpenFile>,
     /// Last file error, returned by `IFILEMGR_GetLastError`.
@@ -3273,6 +3275,7 @@ impl<C: CpuBackend> Machine<C> {
                 vfs
             },
             cheats: crate::cheat::load(root_dir.as_path()),
+            cheats_ready: false,
             open_files: HashMap::new(),
             file_error: SUCCESS,
             decoders: HashMap::new(),
@@ -4387,9 +4390,21 @@ impl<C: CpuBackend> Machine<C> {
         // Whatever interrupted a callback or a thread is also an outcome of the frame.
         outcomes.extend(self.stalled.take());
 
-        // Re-assert per-turn cheats (locks / code patches) from the ROM's `cheats.json`.
+        // Boot cheats (once:true, e.g. code patches) are written exactly once; re-writing code
+        // bytes every turn would keep invalidating the JIT and tank performance. Per-turn value
+        // locks (once:false) are re-asserted on every turn.
+        if !self.cheats_ready {
+            self.cheats_ready = true;
+            for c in &self.cheats {
+                if c.once {
+                    c.apply(&mut self.cpu);
+                }
+            }
+        }
         for c in &self.cheats {
-            c.apply(&mut self.cpu);
+            if !c.once {
+                c.apply(&mut self.cpu);
+            }
         }
 
         Ok(outcomes)
