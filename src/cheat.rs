@@ -170,7 +170,7 @@ pub fn load(root: &Path) -> Vec<Cheat> {
         }
         Err(e) => {
             crate::logging!(
-                crate::logging::Level::Warn,
+                crate::logging::Level::Warning,
                 "cheat",
                 "failed to parse {}: {}",
                 path.display(),
