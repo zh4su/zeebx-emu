@@ -116,7 +116,7 @@ pub fn scan<C: CpuBackend>(cpu: &mut C, base: u32, span: u32, seen: &mut std::co
                         .map(|_| u32::from_le_bytes(f128)).unwrap_or(0);
                     let c12c = cpu.read_mem(obj + 0x12c, &mut f12c).ok()
                         .map(|_| u32::from_le_bytes(f12c)).unwrap_or(0);
-                    crate::logging!(crate::logging::Level::Info, "cheat",
+                    crate::logging!(crate::logging::Level::Warning, "cheat",
                         "scan obj 0x{obj:08x} +0=0x{vt:08x} +0x128=0x{c128:08x} +0x12c={c12c} +0x134=100");
                 }
             }
@@ -124,7 +124,7 @@ pub fn scan<C: CpuBackend>(cpu: &mut C, base: u32, span: u32, seen: &mut std::co
         i += 4;
     }
     if fresh > 0 {
-        crate::logging!(crate::logging::Level::Info, "cheat",
+        crate::logging!(crate::logging::Level::Warning, "cheat",
             "scan: {fresh} new object(s) in 0x{base:08x}+0x{span:x}");
     }
 }
