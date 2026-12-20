@@ -2469,8 +2469,13 @@ pub struct Machine<C: CpuBackend> {
     vfs: Vfs,
     /// Per-turn address locks/patches, loaded from the ROM directory's `cheats.json`.
     cheats: Vec<crate::cheat::Cheat>,
-    /// True once the boot `patch` cheats have been written the first time.
-    cheats_booted: bool,
+    /// Next guest-clock tick (in instructions) at which `patch` entries are re-verified
+    /// and `scan` probes run. Periodic verification heals save states written under an
+    /// older `cheats.json`: a loaded state overwrites memory wholesale, and the next
+    /// tick brings it back in line with the current file.
+    cheats_clock: u64,
+    /// Objects already reported by `scan` probes, so a steady heap logs nothing new.
+    scan_seen: std::collections::BTreeSet<u32>,
     /// Open files, indexed by the guest's `IFile` pointer.
     open_files: HashMap<u32, OpenFile>,
     /// Last file error, returned by `IFILEMGR_GetLastError`.
@@ -3275,7 +3280,8 @@ impl<C: CpuBackend> Machine<C> {
                 vfs
             },
             cheats: crate::cheat::load(root_dir.as_path()),
-            cheats_booted: false,
+            cheats_clock: 0,
+            scan_seen: Default::default(),
             open_files: HashMap::new(),
             file_error: SUCCESS,
             decoders: HashMap::new(),
@@ -4355,15 +4361,46 @@ impl<C: CpuBackend> Machine<C> {
     /// It must run outside the dispatch of a call, like the signal queue: the callbacks execute
     /// in the guest.
     pub fn advance(&mut self, budget: u64) -> Result<Vec<Outcome>, CpuError> {
-        // Apply cheats **before** the guest runs this turn. `patch` entries (code) are written
-        // once, on the very first turn, so the blocks we rewrite are not translated before the
-        // patch lands; `lock` entries (freeze a stable data value) are re-asserted every turn.
+        // Apply cheats **before** the guest runs this turn. `lock` entries are re-asserted
+        // every turn. `patch` entries are written on the first tick and then re-verified
+        // periodically: a save state loaded from disk overwrites the patched bytes wholesale,
+        // and a state saved under an older `cheats.json` carries older code — the periodic
+        // check notices the drift and rewrites, so the current file always wins within a
+        // tick or two. Rewriting only on drift keeps the JIT from thrashing. `scan` probes
+        // run on the same tick: they read a flat region and log objects whose +0x134 reads
+        // 100, with the fields a signature needs.
+        let cheat_now = self.cpu.instructions();
+        let cheat_due = cheat_now >= self.cheats_clock;
         for c in &self.cheats {
-            if c.kind == crate::cheat::Kind::Lock || !self.cheats_booted {
-                c.apply(&mut self.cpu);
+            if !c.enable {
+                continue;
+            }
+            match c.kind {
+                crate::cheat::Kind::Lock => c.apply(&mut self.cpu),
+                crate::cheat::Kind::Patch => {
+                    if cheat_due {
+                        let drifted = match c.peek(&self.cpu) {
+                            Some(v) => v != c.value,
+                            None => true,
+                        };
+                        if drifted {
+                            c.apply(&mut self.cpu);
+                            crate::logging!(crate::logging::Level::Info, "cheat",
+                                "patch restored at 0x{:x}", c.addr);
+                        }
+                    }
+                }
+                crate::cheat::Kind::Scan => {
+                    if cheat_due {
+                        crate::cheat::scan(&mut self.cpu, c.addr, c.value, &mut self.scan_seen);
+                    }
+                }
             }
         }
-        self.cheats_booted = true;
+        if cheat_due {
+            self.cheats_clock = cheat_now + 0x40000;
+        }
+
 
         // The stretch the cap cut off continues before anything else: it is the game in the
         // middle of a frame, and a timer or callback delivered on top of it would arrive at the
